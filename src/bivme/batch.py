@@ -9,7 +9,7 @@ Usage (from src/bivme, like main.py):
 so both runs coexist; the states folder (view predictions) is shared, so whichever run goes second reuses the
 first run's view classification. biv-me_<batch_ID>_compare.md shows both runs' status side by side.
 """
-import os, re, sys, time, argparse, datetime
+import os, re, sys, time, shutil, argparse, datetime
 from pathlib import Path
 
 import numpy as np
@@ -17,13 +17,20 @@ import pandas as pd
 import tomli
 from loguru import logger
 
+from bivme import MODEL_RESOURCE_DIR
 from bivme.main import run_preprocessing, run_fitting, validate_config_preprocessing, validate_config_fitting, validate_config_misc
+from bivme.analysis.compute_volume import find_volume
+from bivme.plotting.plot_guidepoints import generate_html
 
 VIEWS = ['SAX', '2ch', '3ch', '4ch', 'RVOT']
 SEGS = ['3d', '2d']
 VALVES = ['MITRAL_VALVE', 'TRICUSPID_VALVE', 'AORTA_VALVE', 'PULMONARY_VALVE']
 BATCH_DEFAULTS = {'segmentation_confidence': True, 'view_confidence_min': 0.3,
-                  'segmentation_confidence_min': 0.85, 'ignore_missing': []}
+                  'segmentation_confidence_min': 0.85, 'ignore_missing': [], 'cleanup_processing': False,
+                  'plot_ed_es': False, 'es_frames': {}}
+# Bulky per-case working copies (DICOM copies, view-classification images, NIfTI inputs), ~0.5 GB per case.
+# Segmentations and view prediction CSVs are kept.
+CLEANUP = ['processed-dicoms', 'images', 'view-classification/sorted', 'view-classification/unsorted']
 
 
 def _fresh(path, since):
@@ -75,6 +82,49 @@ def fitting_qc(residuals_path, factor):
         'fit_residual_max': round(float(ok.max()), 3) if ok.size else np.nan,
         'fit_frames_high': int((ok > factor * med).sum()) if ok.size else 0,
     }
+
+
+def ed_es_rmse(residuals_path, ed, es):
+    """Fit RMSE (projection distance guide points -> mesh, mm) at ED and ES: the metric reported as fitting error
+    in Dillon et al. 2026 (biv-me paper, Fig. 6). Failed frames (residual -1) give NaN."""
+    res = pd.read_csv(residuals_path).set_index('Frame')['Residual'].astype(float)
+    res = res.where(res >= 0)
+    return {'fit_rmse_ed': round(float(res.get(ed, np.nan)), 3), 'fit_rmse_es': round(float(res.get(es, np.nan)), 3)}
+
+
+def pick_es(es_sheet, n_frames, n_4ch, lv_vols):
+    """ES frame in biv-me numbering. es_sheet is 0-based in the 4ch cine, whose phase count can differ from
+    biv-me's (which follows SAX, e.g. 60 vs 30), so it is rescaled. Without a sheet value: smallest LV volume."""
+    if es_sheet is not None and n_4ch:
+        return min(round(es_sheet * n_frames / n_4ch), n_frames - 1), 'sheet'
+    return int(lv_vols.idxmin()), 'volume'
+
+
+def ed_es(case, model_dir, view_csv, es_frames, ed):
+    """LV/RV volumes for every fitted frame (written to lvrv_volumes.csv) and the ES frame, as summary columns."""
+    vol_csv = os.path.join(model_dir, 'lvrv_volumes.csv')
+    pd.DataFrame(columns=['name', 'frame', 'lv_vol', 'lvm', 'rv_vol', 'rvm', 'lv_epivol', 'rv_epivol']).to_csv(vol_csv, index=False)
+    for f in sorted(Path(model_dir).glob('*model_frame_*.txt')):
+        find_volume(case, f, vol_csv, MODEL_RESOURCE_DIR, 2)
+    lv = pd.read_csv(vol_csv).set_index('frame')['lv_vol']
+    views = pd.read_csv(view_csv)
+    n_4ch = views.loc[views['Predicted View'] == '4ch', 'Frames Per Slice'].mode()
+    es, source = pick_es(es_frames.get(case), len(lv), n_4ch.iloc[0] if len(n_4ch) else None, lv)
+    return {'es_frame': es, 'es_source': source, 'es_frame_min_volume': int(lv.idxmin()), 'lv_edv': lv.get(ed), 'lv_esv': lv.get(es),
+            **ed_es_rmse(os.path.join(model_dir, 'residuals.txt'), ed, es)}
+
+
+def plot_ed_es(case, row, config, cfg, view_csv):
+    """ES frame and volumes, then html plots of ED and ES only (all frames with images take 2-4 GB per case)."""
+    model_dir = os.path.join(config['output_fitting']['output_directory'], case)
+    ed = config['breathhold_correction']['ed_frame']
+    row.update(ed_es(case, model_dir, view_csv, cfg['es_frames'], ed))
+    es = row['es_frame']
+    image_path = (os.path.join(config['input_pp']['processing'], config['input_pp']['batch_ID'], case, 'images')
+                  if config['plotting']['include_images'] else None)
+    generate_html(case, gp_dir=os.path.join(model_dir, 'gpfiles'), out_dir=config['output_fitting']['output_directory'],
+                  frames_to_fit=[ed, es], my_logger=logger, model_path=model_dir, image_path=image_path,
+                  workers=config['multiprocessing']['workers'])
 
 
 def assess(row, cfg):
@@ -145,10 +195,19 @@ def run_case(case, config, cfg):
             row['fitting_min'] = round((time.time() - t1) / 60, 1)
             if _fresh(residuals, t1):
                 row.update(fitting_qc(residuals, config['refitting']['threshold_factor']))
+                if cfg['plot_ed_es']:
+                    try:  # a plotting problem must not turn a good fit into a FAIL
+                        plot_ed_es(case, row, config, cfg, view_csv)
+                    except Exception as e:
+                        logger.exception(f'{case}: ED/ES plots failed')
+                        row['plot_error'] = f'{type(e).__name__}: {e}'
     except Exception as e:  # one bad patient must not stop the batch
         _reset_logging()
         logger.exception(f'{case} failed')
         row.update(status='FAIL', crashed=True, notes=f'{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ""}')
+    if cfg['cleanup_processing']:  # after fitting: plots with images read the NIfTI inputs
+        for sub in CLEANUP:
+            shutil.rmtree(os.path.join(config['input_pp']['processing'], batch_id, case, sub), ignore_errors=True)
     row['total_min'] = round((time.time() - t0) / 60, 1)
     return assess(row, cfg)
 
@@ -161,7 +220,18 @@ def _reset_logging():
 
 MD_COLUMNS = [('patient', 'Patient'), ('status', 'Status'), ('notes', 'Notes'), ('view_conf_min', 'View conf (min)'),
               ('seg_conf_mean', 'Seg conf (mean)'), ('fit_residual_mean', 'Residual mean'), ('fit_residual_max', 'Residual max'),
-              ('total_min', 'Minutes')]
+              ('fit_rmse_ed', 'RMSE ED'), ('fit_rmse_es', 'RMSE ES'), ('total_min', 'Minutes')]
+
+
+def rmse_summary(df):
+    """Cohort median [IQR] of ED/ES fit RMSE, to compare with the biv-me paper (median 1.5 mm ED, 1.4 mm ES)."""
+    parts = []
+    for col, name in [('fit_rmse_ed', 'ED'), ('fit_rmse_es', 'ES')]:
+        v = df[col].dropna() if col in df else pd.Series(dtype=float)
+        if len(v):
+            q1, med, q3 = v.quantile([0.25, 0.5, 0.75])
+            parts.append(f'{name} {med:.2f} [{q1:.2f}–{q3:.2f}] mm (n={len(v)})')
+    return 'Fit RMSE median [IQR]: ' + ', '.join(parts) if parts else ''
 
 
 def write_summary(rows, csv_path, md_path, title):
@@ -174,6 +244,7 @@ def write_summary(rows, csv_path, md_path, title):
     lines = [f'# {title}', '',
              f'Updated {datetime.datetime.now():%Y-%m-%d %H:%M} — {len(df)} done: '
              + ', '.join(f'{counts.get(s, 0)} {s}' for s in ['OK', 'WARN', 'FAIL']), '',
+             *([rmse_summary(df), ''] if rmse_summary(df) else []),
              '| ' + ' | '.join(h for _, h in MD_COLUMNS) + ' |',
              '|' + '---|' * len(MD_COLUMNS)]
     for r in rows:
@@ -227,6 +298,9 @@ def main():
 def run_batch(config, seg='3d', case_name=None, summary_dir=None):
     cfg = {**BATCH_DEFAULTS, **config.get('batch', {}), 'seg': seg, 'view_option': config['view-selection']['option']}
     config['batch'] = cfg
+    if cfg['plot_ed_es']:  # the batch plots ED + ES itself after fitting, instead of every frame
+        cfg['plot_ed_es'] = config['plotting']['generate_plots_fitting']
+        config['plotting']['generate_plots_fitting'] = False
     # Per-approach folders (preprocessing deletes these per case); states stays shared for view reuse
     summary_dir = Path(summary_dir or config['output_fitting']['output_directory']).expanduser()
     for section, key in [('input_pp', 'processing'), ('output_pp', 'output_directory'), ('output_fitting', 'output_directory')]:
@@ -257,6 +331,10 @@ def run_batch(config, seg='3d', case_name=None, summary_dir=None):
     # re-run (rule FAILs like "no SAX view" would fail again). FAIL rows stay until their rerun replaces them,
     # so a rerun cut short still lists every case attempted so far.
     rows = {r['patient']: assess(r, cfg) for r in pd.read_csv(csv_path, dtype={'patient': str}).to_dict('records')} if csv_path.exists() else {}
+    for p, r in rows.items():  # backfill ED/ES RMSE for rows finished before those columns existed
+        res = os.path.join(config['output_fitting']['output_directory'], p, 'residuals.txt')
+        if pd.notna(r.get('es_frame', np.nan)) and pd.isna(r.get('fit_rmse_ed', np.nan)) and os.path.exists(res):
+            r.update(ed_es_rmse(res, config['breathhold_correction']['ed_frame'], int(r['es_frame'])))
     # crashed is missing in summaries from before it existed: re-run those FAILs to be safe
     done = {p for p, r in rows.items() if r['status'] != 'FAIL' or r.get('crashed') == False}  # noqa: E712
     todo = [c for c in cases if c not in done]

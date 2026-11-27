@@ -7,11 +7,15 @@
 Run either first: view predictions land in <out>/states and the second run reuses them.
 biv-me reads <out>/source/<ID> -> <data>/<ID>/cine. Per-run folders: <out>/{processing,guidepoints,fitted-models}_<seg>. Summaries in <out>:
 biv-me_MAD_OUS_<seg>.md/.csv per run and biv-me_MAD_OUS_compare.md with both runs side by side.
-Re-running resumes: OK/WARN cases are kept, FAIL cases are re-run.
+Re-running resumes: finished cases are kept, crashed cases are re-run.
+Storage: only ED and ES are plotted (ES from -es sheet, 0-based 4ch frame, rescaled to biv-me frames; cases not in the
+sheet use the smallest LV volume), LV/RV volumes go to fitted-models_<seg>/<ID>/lvrv_volumes.csv, and each case's
+DICOM copies / view-classification images / NIfTI inputs are deleted once it is done.
 """
 import argparse
 from pathlib import Path
 
+import pandas as pd
 import tomli
 
 from bivme.batch import run_batch
@@ -19,6 +23,15 @@ from bivme.batch import run_batch
 REPO = Path(__file__).resolve().parents[1]
 DATA = Path.home() / 'RAW_DATA/ProCardio/MAD/data_raw/MAD_OUS_sorted'
 OUT = Path.home() / 'RAW_DATA/ProCardio/MAD/data_processed/biv-me'
+ES_SHEET = DATA / 'MAD_OUS_frames-es.xlsx'
+
+
+def read_es_frames(path):
+    """{patient: ES} from the sheet; read every run so added rows are picked up. Missing ES -> smallest LV volume."""
+    if not path.exists():
+        return {}
+    df = pd.read_excel(path, dtype={'patient_id': str}).dropna(subset=['es_frame'])
+    return {p.strip(): int(es) for p, es in zip(df['patient_id'], df['es_frame'])}
 
 
 def main():
@@ -28,6 +41,7 @@ def main():
     parser.add_argument('-data', type=Path, default=DATA)
     parser.add_argument('-out', type=Path, default=OUT)
     parser.add_argument('-workers', type=int, default=None, help='Override [multiprocessing] workers')
+    parser.add_argument('-es', type=Path, default=ES_SHEET, help='Spreadsheet with patient_id, es_frame (0-based, 4ch LAX frame)')
     args = parser.parse_args()
 
     # MAD_OUS has no SeriesDescription tags, so biv-me cannot filter non-cines by name: give it only <ID>/cine
@@ -46,6 +60,8 @@ def main():
     config['output_fitting']['output_directory'] = str(args.out / 'fitted-models')
     config['view-selection']['option'] = 'default'  # first run classifies; the batch switches to 'load' once states exist
     config.setdefault('batch', {})['ignore_missing'] = ['RVOT', 'PULMONARY_VALVE']  # MAD_OUS has no RVOT series
+    # storage: plots of all frames with images took ~2-4 GB per case; plot ED + ES only and drop working copies
+    config['batch'].update(plot_ed_es=True, cleanup_processing=True, es_frames=read_es_frames(args.es))
     if args.workers:
         config['multiprocessing']['workers'] = args.workers
 

@@ -273,5 +273,8 @@ view_confidence_min = 0.3
 # Flag series whose view-classification confidence is below this (0.66 flagged most cases; < 0.3 usually means a wrong view).
 segmentation_confidence_min = 0.85
 # Flag views where any slice's mean foreground softmax is below this.
+cleanup_processing = false
+# Delete each case's bulky working files (DICOM copies, view-classification images, NIfTI inputs; ~0.5 GB/case) once it is done.
+# Segmentations and view prediction CSVs are kept. Re-running a case recreates everything from the source DICOMs.
 ignore_missing = []
 # Views/valves a dataset never has, so their absence is not a warning, e.g. ["RVOT", "PULMONARY_VALVE"]. Missing SAX is always a FAIL.

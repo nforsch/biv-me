@@ -2,7 +2,8 @@ import os
 import numpy as np
 import pandas as pd
 
-from bivme.batch import view_qc, guidepoint_qc, fitting_qc, segmentation_qc, assess, write_compare, BATCH_DEFAULTS
+from bivme.batch import (view_qc, guidepoint_qc, fitting_qc, segmentation_qc, assess, write_compare, pick_es,
+                         ed_es_rmse, rmse_summary, BATCH_DEFAULTS)
 from bivme.preprocessing.dicom.segment_views import summarise_probabilities
 
 DEMO = os.path.join(os.path.dirname(__file__), '..', 'demo')
@@ -65,3 +66,25 @@ def test_tightened_rules():
     assert assess(loaded, cfg)['status'] == 'OK'
     crashed = {'patient': '5', 'status': 'FAIL', 'crashed': np.True_, 'notes': 'RuntimeError: boom'}
     assert assess(crashed, cfg)['notes'] == 'RuntimeError: boom'
+
+
+def test_ed_es_rmse(tmp_path):
+    res = tmp_path / 'residuals.txt'
+    res.write_text('Frame,Residual\n0,1.5\n1,1.2\n2,-1\n')
+    assert ed_es_rmse(res, 0, 1) == {'fit_rmse_ed': 1.5, 'fit_rmse_es': 1.2}
+    out = ed_es_rmse(res, 0, 2)  # failed ES frame, and a frame not in the file
+    assert np.isnan(out['fit_rmse_es']) and np.isnan(ed_es_rmse(res, 9, 1)['fit_rmse_ed'])
+
+    df = pd.DataFrame({'fit_rmse_ed': [1.0, 2.0, 3.0, np.nan], 'fit_rmse_es': [1.0, 1.0, 1.0, 1.0]})
+    assert rmse_summary(df) == 'Fit RMSE median [IQR]: ED 2.00 [1.50–2.50] mm (n=3), ES 1.00 [1.00–1.00] mm (n=4)'
+    assert rmse_summary(pd.DataFrame({'status': ['OK']})) == ''
+
+
+def test_pick_es():
+    lv = pd.Series([150, 120, 90, 80, 85, 140], index=range(6))
+    assert pick_es(9, 60, 30, lv) == (18, 'sheet')  # 4ch has half the phases of biv-me (case 1)
+    assert pick_es(10, 30, 30, lv) == (10, 'sheet')
+    assert pick_es(29, 59, 30, lv) == (57, 'sheet')
+    assert pick_es(30, 30, 30, lv) == (29, 'sheet')  # clamped to the last frame
+    assert pick_es(None, 6, 30, lv) == (3, 'volume')  # not in the sheet
+    assert pick_es(9, 6, None, lv) == (3, 'volume')  # no 4ch to rescale from
