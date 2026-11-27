@@ -1,8 +1,8 @@
 """Full biv-me pipeline (preprocessing + fitting) on MAD_OUS_sorted, with 3D or 2D nnU-Net segmentation.
 
-    .venv/bin/python scripts/run_MAD_OUS.py 3d            # native nnU-Net 3D models (Python API)
-    .venv/bin/python scripts/run_MAD_OUS.py 2d            # nnU-Net 2D models via nnUNetv2_predict_from_modelfolder
-    .venv/bin/python scripts/run_MAD_OUS.py 2d -case 102  # one case
+    .venv/bin/python -m bivme.run_MAD_OUS 3d            # native nnU-Net 3D models (Python API)
+    .venv/bin/python -m bivme.run_MAD_OUS 2d            # nnU-Net 2D models via nnUNetv2_predict_from_modelfolder
+    .venv/bin/python -m bivme.run_MAD_OUS 2d -case 102  # one case
 
 Run either first: view predictions land in <out>/states and the second run reuses them.
 biv-me reads <out>/source/<ID> -> <data>/<ID>/cine. Per-run folders: <out>/{processing,guidepoints,fitted-models}_<seg>. Summaries in <out>:
@@ -20,7 +20,7 @@ import tomli
 
 from bivme.batch import run_batch
 
-REPO = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
 DATA = Path.home() / 'RAW_DATA/ProCardio/MAD/data_raw/MAD_OUS_sorted'
 OUT = Path.home() / 'RAW_DATA/ProCardio/MAD/data_processed/biv-me'
 ES_SHEET = DATA / 'MAD_OUS_frames-es.xlsx'
@@ -52,7 +52,7 @@ def main():
         if not link.exists():
             link.symlink_to(cine, target_is_directory=True)
 
-    with open(REPO / 'src/bivme/configs/config.toml', 'rb') as fp:
+    with open(HERE / 'configs/config.toml', 'rb') as fp:
         config = tomli.load(fp)
     config['input_pp'].update(source=str(source), batch_ID='MAD_OUS', processing=str(args.out / 'processing'),
                               states=str(args.out / 'states'))
