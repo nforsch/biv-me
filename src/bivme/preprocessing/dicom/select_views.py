@@ -6,12 +6,25 @@ import statistics
 from bivme.preprocessing.dicom.src.viewselection import ViewSelector
 from bivme.preprocessing.dicom.src.predict_views import predict_views
 from bivme.preprocessing.dicom.src.viewcorrection import VSGUI
+from bivme.preprocessing.dicom.src.utils import main_stack
 
 
 CONFIDENCE_THRESHOLD = 0.66 
 
 def handle_duplicates(view_predictions, viewSelector, my_logger):
     excluded_series = []
+
+    ## Remove planning scans, i.e. SAX series outside the main stack
+    # This comes first: a planning scan at the same location as a stack slice could otherwise replace it
+    sax_series = view_predictions[view_predictions['Predicted View'] == 'SAX']['Series Number'].values
+    sax = {row['Series Number']: (row['Image Position Patient'], row['Image Orientation Patient'], row['Frames Per Slice'])
+           for _, row in viewSelector.df.iterrows() if row['Series Number'] in sax_series}
+    if sax:
+        stack = main_stack(sax)
+        for series in sorted(set(sax) - stack):
+            excluded_series.append([series, 'SAX', 'Not in the same SAX stack', min(stack)])
+            my_logger.info(f'Excluded series {series} as it is not part of the main SAX stack (probably a planning scan).')
+            view_predictions.loc[view_predictions['Series Number'] == series, 'Predicted View'] = 'Excluded'
 
     ## Remove duplicates
     # Type 1 - Same location, different series

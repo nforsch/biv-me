@@ -5,6 +5,35 @@ import cv2
 import scipy.ndimage as ndimage
 
 
+def main_stack(slices):
+    """The slices that form the one short-axis stack, from {slice: (position, orientation, frames)}.
+
+    Planning scans can be predicted as SAX too. A stack slice is parallel to the stack (within 1 degree),
+    sits on its regular spacing (within 1 mm) and has its number of frames (give or take 1).
+    """
+    position, orientation, frames = ({s: np.array(v[i], float) for s, v in slices.items()} for i in range(3))
+    normal = {s: np.cross(o[:3], o[3:]) for s, o in orientation.items()}
+
+    def parallel(a):
+        return [s for s in slices if abs(normal[a] @ normal[s]) > np.cos(np.radians(1))]
+
+    first = max(slices, key=lambda s: len(parallel(s)))
+    depth = {s: position[s] @ normal[first] for s in parallel(first)}
+    gaps = np.diff(sorted(depth.values()))
+    gaps = gaps[gaps > 4] # mm; smaller gaps are planning scans between two stack slices
+    if not gaps.size:
+        return set(depth)
+    spacing = np.median(gaps)
+
+    def on_grid(a):
+        return [s for s in depth if abs((depth[s] - depth[a] + spacing / 2) % spacing - spacing / 2) < 1]
+
+    grid = max((on_grid(s) for s in depth), key=len)
+    counts = [int(frames[s]) for s in grid]
+    usual = max(set(counts), key=counts.count)
+    return {s for s in grid if abs(frames[s] - usual) <= 1}
+
+
 def write_sliceinfofile(dst, slice_info_df):
     # write to slice info file
     with open(os.path.join(dst, 'SliceInfoFile.txt'), 'w') as f:
