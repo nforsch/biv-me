@@ -358,8 +358,8 @@ def remove_misplaced_contours(dataset, my_logger, frame):
     idx_to_del = []
     for slice_id in unique_slices:
         outside = False
-        this_slice_points = point_coords[point_slices == slice_id]
-        for idx, point in enumerate(this_slice_points):
+        for idx in np.where(point_slices == slice_id)[0]: # indices into the whole dataset, as remove_data_points expects
+            point = point_coords[idx]
             if point_labels[idx] not in [ContourType.LAX_LA, ContourType.LAX_RA, ContourType.MITRAL_VALVE, ContourType.AORTA_VALVE, ContourType.TRICUSPID_VALVE, ContourType.PULMONARY_VALVE, ContourType.APEX_POINT]: # no need to check atrial points or landmarks as they can be outside of the roi
                 if point[0] < min_x - tolerance * (max_x - min_x) or point[0] > max_x + tolerance * (max_x - min_x) or \
                    point[1] < min_y - tolerance * (max_y - min_y) or point[1] > max_y + tolerance * (max_y - min_y) or \
