@@ -1,3 +1,15 @@
+> [!NOTE]
+> **This is a fork of [biv-me](https://github.com/UOA-Heart-Mechanics-Research/biv-me), adapted to process a cine CMR dataset from Oslo University Hospital (OUS).**
+>
+> - **Oslo runner:** `python -m bivme.run_MAD_OUS 3d` (or `2d`), run from `src/bivme`, uses only each patient's `cine` folder and does not warn about missing RVOT views or pulmonary valve points. Set paths with `-data` and `-out`.
+> - **Unattended batch runs:** `bivme.batch` processes every patient, resumes after interruptions and writes a quality-control summary (view and segmentation confidence, fit residuals). Settings are in the new `[batch]` section of `config.toml`.
+> - **Missing DICOM tags:** files without `SeriesDescription` are kept instead of skipped.
+> - **Planning scans:** series predicted as short-axis but outside the main short-axis stack are excluded.
+> - **Contour clean-up bug fix:** misplaced-contour removal now checks and deletes the correct points.
+> - **2D segmentation option:** 2D nnU-Net models can be used instead of the 3D ones. Their weights are not included in this repository.
+> - **Apple Silicon:** nnU-Net segmentation runs on the GPU (MPS) instead of the CPU.
+> - **ED/ES outputs:** batch runs can plot only end diastole and end systole, take ES frames from a spreadsheet (Oslo runner), and delete bulky working files.
+
 <div align="center">
 
 ### 20th October, 2026: [v1.2.1 update - improved error handling and user experience](https://github.com/UOA-Heart-Mechanics-Research/biv-me/releases/tag/v1.2.1)
@@ -463,4 +475,4 @@ This work is based on contributions by **Laura Del Toso**, **Esther Puyol-Anton*
 We gratefully acknowledge the study participants who contributed their data for development and validation of the biv-me pipeline.
 
 ## Contact
-For questions or issues, please open an issue on GitHub or contact [joshua.dillon@auckland.ac.nz](joshua.dillon@auckland.ac.nz) or [charlene.1.mauger@kcl.ac.uk](charlene.1.mauger@kcl.ac.uk) 
+For questions or issues, please open an issue on GitHub or contact [joshua.dillon@auckland.ac.nz](joshua.dillon@auckland.ac.nz) or [charlene.1.mauger@kcl.ac.uk](charlene.1.mauger@kcl.ac.uk)

@@ -110,20 +110,23 @@ def ed_es(case, model_dir, view_csv, es_frames, ed):
     views = pd.read_csv(view_csv)
     n_4ch = views.loc[views['Predicted View'] == '4ch', 'Frames Per Slice'].mode()
     es, source = pick_es(es_frames.get(case), len(lv), n_4ch.iloc[0] if len(n_4ch) else None, lv)
-    return {'es_frame': es, 'es_source': source, 'es_frame_min_volume': int(lv.idxmin()), 'lv_edv': lv.get(ed), 'lv_esv': lv.get(es),
-            **ed_es_rmse(os.path.join(model_dir, 'residuals.txt'), ed, es)}
+    es_min = int(lv.idxmin())
+    residuals = os.path.join(model_dir, 'residuals.txt')
+    return {'es_frame': es, 'es_source': source, 'es_frame_min_volume': es_min, 'lv_edv': lv.get(ed), 'lv_esv': lv.get(es),
+            'lv_esv_min_volume': lv.get(es_min), **ed_es_rmse(residuals, ed, es),
+            'fit_rmse_es_min_volume': ed_es_rmse(residuals, ed, es_min)['fit_rmse_es']}
 
 
 def plot_ed_es(case, row, config, cfg, view_csv):
-    """ES frame and volumes, then html plots of ED and ES only (all frames with images take 2-4 GB per case)."""
+    """ES frame and volumes, then html plots of ED and ES only (all frames with images take 2-4 GB per case).
+    ES is plotted twice when the sheet frame is not the frame with the smallest LV volume."""
     model_dir = os.path.join(config['output_fitting']['output_directory'], case)
     ed = config['breathhold_correction']['ed_frame']
     row.update(ed_es(case, model_dir, view_csv, cfg['es_frames'], ed))
-    es = row['es_frame']
     image_path = (os.path.join(config['input_pp']['processing'], config['input_pp']['batch_ID'], case, 'images')
                   if config['plotting']['include_images'] else None)
     generate_html(case, gp_dir=os.path.join(model_dir, 'gpfiles'), out_dir=config['output_fitting']['output_directory'],
-                  frames_to_fit=[ed, es], my_logger=logger, model_path=model_dir, image_path=image_path,
+                  frames_to_fit=sorted({ed, row['es_frame'], row['es_frame_min_volume']}), my_logger=logger, model_path=model_dir, image_path=image_path,
                   workers=config['multiprocessing']['workers'])
 
 
@@ -295,7 +298,7 @@ def main():
     run_batch(config, args.segmentation, args.case_name, args.summary_dir)
 
 
-def run_batch(config, seg='3d', case_name=None, summary_dir=None):
+def run_batch(config, seg='3d', case_name=None, summary_dir=None, exclude=()):
     cfg = {**BATCH_DEFAULTS, **config.get('batch', {}), 'seg': seg, 'view_option': config['view-selection']['option']}
     config['batch'] = cfg
     if cfg['plot_ed_es']:  # the batch plots ED + ES itself after fitting, instead of every frame
@@ -319,6 +322,10 @@ def run_batch(config, seg='3d', case_name=None, summary_dir=None):
 
     src = config['input_pp']['source']
     cases = sorted(c for c in os.listdir(src) if os.path.isdir(os.path.join(src, c)))
+    unknown = sorted(set(exclude) - set(cases))
+    if unknown:  # a typo would silently run a patient that should be left out
+        raise ValueError(f'Cannot exclude {", ".join(unknown)}: no such case in {src}')
+    cases = [c for c in cases if c not in exclude]
     if case_name:
         cases = [c for c in cases if c == case_name]
 

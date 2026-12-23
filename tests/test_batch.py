@@ -2,6 +2,9 @@ import os
 import numpy as np
 import pandas as pd
 
+import pytest
+
+from bivme import batch
 from bivme.batch import (view_qc, guidepoint_qc, fitting_qc, segmentation_qc, assess, write_compare, pick_es,
                          ed_es_rmse, rmse_summary, BATCH_DEFAULTS)
 from bivme.preprocessing.dicom.segment_views import summarise_probabilities
@@ -88,3 +91,50 @@ def test_pick_es():
     assert pick_es(30, 30, 30, lv) == (29, 'sheet')  # clamped to the last frame
     assert pick_es(None, 6, 30, lv) == (3, 'volume')  # not in the sheet
     assert pick_es(9, 6, None, lv) == (3, 'volume')  # no 4ch to rescale from
+
+
+@pytest.mark.parametrize('sheet, plotted', [({'7': 1}, [0, 1, 2]), ({'7': 2}, [0, 2]), ({}, [0, 2])])
+def test_es_is_plotted_at_the_sheet_frame_and_at_the_smallest_volume(tmp_path, monkeypatch, sheet, plotted):
+    model_dir = tmp_path / '7'
+    model_dir.mkdir()
+    for f in range(4):
+        (model_dir / f'7_model_frame_{f:03}.txt').touch()
+    (model_dir / 'residuals.txt').write_text('Frame,Residual\n0,1.5\n1,1.2\n2,1.8\n3,1.1\n')
+    views = tmp_path / 'view_predictions.csv'
+    views.write_text('Predicted View,Frames Per Slice\n4ch,4\n')
+    volumes = {0: 150, 1: 90, 2: 80, 3: 120}
+
+    def find_volume(case, model_file, out, *_):
+        f = int(model_file.stem[-3:])
+        with open(out, 'a') as fp:
+            fp.write(f'{case},{f},{volumes[f]},,,,,\n')
+    monkeypatch.setattr(batch, 'find_volume', find_volume)
+    calls = []
+    monkeypatch.setattr(batch, 'generate_html', lambda case, frames_to_fit, **_: calls.append(frames_to_fit))
+
+    config = {'output_fitting': {'output_directory': str(tmp_path)}, 'breathhold_correction': {'ed_frame': 0},
+              'plotting': {'include_images': False}, 'multiprocessing': {'workers': 1}}
+    row = {}
+    batch.plot_ed_es('7', row, config, {'es_frames': sheet}, views)
+    assert calls == [plotted]
+    assert (row['es_frame_min_volume'], row['lv_esv_min_volume'], row['fit_rmse_es_min_volume']) == (2, 80, 1.8)
+    assert row['lv_esv'] == volumes[sheet.get('7', 2)]
+
+
+def test_excluded_cases_are_not_run(tmp_path, monkeypatch):
+    for case in ('1', '19', '2'):
+        (tmp_path / 'source' / case).mkdir(parents=True)
+    ran = []
+    monkeypatch.setattr(batch, 'run_case', lambda case, *_: ran.append(case) or {'patient': case, 'status': 'OK', 'notes': ''})
+    for name in ('misc', 'preprocessing', 'fitting'):
+        monkeypatch.setattr(batch, f'validate_config_{name}', lambda *_: None)
+
+    def config():
+        return {'input_pp': {'source': str(tmp_path / 'source'), 'batch_ID': 'T', 'processing': str(tmp_path / 'p')},
+                'output_pp': {'output_directory': str(tmp_path / 'g')}, 'output_fitting': {'output_directory': str(tmp_path / 'f')},
+                'input_fitting': {}, 'breathhold_correction': {'ed_frame': 0},
+                'view-selection': {'option': 'default', 'correct_mode': 'automatic'}}
+    batch.run_batch(config(), summary_dir=tmp_path, exclude=['19'])
+    assert ran == ['1', '2']
+    with pytest.raises(ValueError, match='91'):
+        batch.run_batch(config(), summary_dir=tmp_path, exclude=['91'])
